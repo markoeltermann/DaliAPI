@@ -7,6 +7,7 @@ class DaliSliders
   var sunset_minute
   var sun_times_day
   var last_auto_minute
+  var dim_query_attempts
 
   def init()
     self.dim = 50    # Default brightness (%)
@@ -15,6 +16,7 @@ class DaliSliders
     self.sunset_minute = nil
     self.sun_times_day = -1
     self.last_auto_minute = -1
+    self.dim_query_attempts = 0
   end
 
   def k_to_mirek(k)
@@ -30,6 +32,18 @@ class DaliSliders
     if p > 100 p = 100 end
     self.dim = p
     tasmota.cmd("DaliDimmer0 " + str(p))
+  end
+
+  def read_dim_from_lamp()
+    var response = tasmota.cmd("DaliQuery 0x01,0xA0")
+    if response == nil return false end
+    var level = response.find("DaliQuery")
+    if level == nil return false end
+
+    var actual = int(level)
+    if actual < 0 || actual > 254 return false end
+    self.dim = int((actual * 100 + 127) / 254)
+    return true
   end
 
   def set_ct_k(k)
@@ -102,6 +116,15 @@ class DaliSliders
   end
 
   def every_second()
+    if self.dim_query_attempts < 5
+      self.dim_query_attempts += 1
+      if self.read_dim_from_lamp()
+        self.dim_query_attempts = 5
+      elif self.dim_query_attempts == 5
+        log("DaliSliders: could not read brightness from lamp at short address 1", 2)
+      end
+    end
+
     var local_time = tasmota.rtc('local')
     var clock = tasmota.time_dump(local_time)
     var day = clock['year'] * 10000 + clock['month'] * 100 + clock['day']

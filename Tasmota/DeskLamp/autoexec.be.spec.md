@@ -57,7 +57,7 @@ No external automation server (e.g., Home Assistant) is required.
 - Defines class `DaliSliders` and registers a single instance via `tasmota.add_driver(dali_sliders)`.
 - File **must** be placed in the root filesystem as `/autoexec.be` (lowercase, no `.txt` extension).
 - In-memory state:
-  - `self.dim`: integer `0..100` (default `50`)
+  - `self.dim`: integer `0..100` (default `50`, replaced at startup by the actual level read from lamp short address 1 when available)
   - `self.ct_k`: integer `3000..4000` (default `3500`, midpoint)
 
 ### Methods & Responsibilities
@@ -67,6 +67,14 @@ No external automation server (e.g., Home Assistant) is required.
   ```text
   DaliDimmer0 <p>
   ```
+- `read_dim_from_lamp()` — queries lamp Tasmota short address 1 with DALI
+  `QUERY ACTUAL LEVEL`:
+  ```text
+  DaliQuery 0x01,0xA0
+  ```
+  Valid DALI levels (`0..254`) are rounded to the UI's `0..100%` range. `255`
+  (`MASK`) and a `-1` timeout are treated as unavailable rather than as real
+  brightness values.
 - `set_ct_k(k)` — clamps `k` to `3000..4000`, stores `self.ct_k`, converts to Mirek `m`, sends:
   ```text
   Backlog DaliSend8 0xFF,0xE7,<m>; DaliSend8 0xFF,0xE2
@@ -76,7 +84,9 @@ No external automation server (e.g., Home Assistant) is required.
 - `scheduled_ct_at(minute)` — returns the unsmoothed CT target for the current sun/clock state.
 - `transition_ct(minute, center)` — linearly interpolates a changed boundary across 30 minutes centered on `center`.
 - `automatic_ct(minute)` — combines sunrise, sunset, 08:00, and 22:00 transitions, selecting the lower CT when transition windows overlap.
-- `every_second()` — checks the current local minute, updates once per minute, and avoids sending an unchanged CT command.
+- `every_second()` — retries the startup brightness query up to five times, then
+  checks the current local minute, updates CT once per minute, and avoids sending
+  an unchanged CT command.
 - `web_add_main_button()` — injects HTML/CSS/JS into Tasmota's main page:
   1. **Brightness slider (top):** dark-to-white gradient, `0`–`100`, live `%` readout.
   2. **CT slider (bottom):** warm-to-cool gradient (`#ffb347` → `#cfe2ff`), runs **left-to-right `3000 K` → `4000 K`**, live Kelvin **and** Mirek readouts.
@@ -124,7 +134,8 @@ No external automation server (e.g., Home Assistant) is required.
 ---
 
 ## 6. Automatic Scheduling & Known Limitations
-- **No persistence across reboots:** `dim` (`50`) and `ct_k` (`3500`) currently reset to defaults on restart (does not necessarily reflect the BOKE drivers' last physical state).
+- **Brightness recovery after restart:** `dim` starts at `50` only as a fallback. The script queries lamp short address 1 up to five times and synchronizes the displayed brightness when a valid DALI response is available.
+- **No CT persistence across reboots:** `ct_k` (`3500`) resets before the automatic scheduler sends the current scheduled value.
 - **Automatic CT scheduling target:** Use local sunrise/sunset and clock time to select the target CT:
   - While the sun is above the horizon: **4000 K**.
   - After sunset, between 08:00 and 22:00 local time: **3500 K**.
@@ -146,6 +157,7 @@ No external automation server (e.g., Home Assistant) is required.
 3. Confirm **no `BRY: failed to load` or `BRY: Exception>`** appears in the console.
 4. Hard-refresh the main page (`Ctrl+F5`) and verify:
    - Brightness slider (`0–100%`) sits above CT slider (`3000–4000 K`).
+   - After startup, the brightness slider reports the actual level of lamp short address 1 rather than remaining at its 50% fallback.
    - The CT slider remains visible for debugging; automatic updates do not require adding or removing UI controls.
    - Dragging updates values smoothly without laggy backlog buildup.
    - Releasing CT sends `Backlog DaliSend8 0xFF,0xE7,<m>; DaliSend8 0xFF,0xE2` and returns `{"DaliSend":"Done"}`.

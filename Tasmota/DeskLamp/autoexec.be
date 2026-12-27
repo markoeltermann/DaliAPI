@@ -1,8 +1,19 @@
 import webserver
 
+var NIGHT_CT_K = 3000
+var TWILIGHT_CT_K = 3429
+var DAY_CT_K = 4000
+
 class DaliSliders
   var dim
   var ct_k
+  var min_ct_k
+  var max_ct_k
+  var warm_mirek
+  var cool_mirek
+  var night_ct_k
+  var twilight_ct_k
+  var day_ct_k
   var sunrise_minute
   var sunset_minute
   var sun_times_day
@@ -10,8 +21,15 @@ class DaliSliders
   var dim_query_attempts
 
   def init()
+    self.min_ct_k = 3000
+    self.max_ct_k = 4000
+    self.warm_mirek = 370
+    self.cool_mirek = 146
+    self.night_ct_k = self.configured_ct_k("night", NIGHT_CT_K)
+    self.twilight_ct_k = self.configured_ct_k("twilight", TWILIGHT_CT_K)
+    self.day_ct_k = self.configured_ct_k("day", DAY_CT_K)
     self.dim = 50    # Default brightness (%)
-    self.ct_k = 3500 # Default CT (K) - midpoint of 3000..4000
+    self.ct_k = self.twilight_ct_k
     self.sunrise_minute = nil
     self.sunset_minute = nil
     self.sun_times_day = -1
@@ -19,11 +37,27 @@ class DaliSliders
     self.dim_query_attempts = 0
   end
 
-  def k_to_mirek(k)
+  def clamp_ct_k(k)
     var kv = int(k)
-    if kv < 3000 kv = 3000 end
-    if kv > 4000 kv = 4000 end
-    return int(370 - ((kv - 3000) * 224) / 1000)
+    if kv < self.min_ct_k kv = self.min_ct_k end
+    if kv > self.max_ct_k kv = self.max_ct_k end
+    return kv
+  end
+
+  def configured_ct_k(name, k)
+    var requested = int(k)
+    var valid = self.clamp_ct_k(requested)
+    if valid != requested
+      log("DaliSliders: configured " + name + " CT " + str(requested) + " K was clamped to " + str(valid) + " K", 2)
+    end
+    return valid
+  end
+
+  def k_to_mirek(k)
+    var kv = self.clamp_ct_k(k)
+    var ct_range = self.max_ct_k - self.min_ct_k
+    var mirek_range = self.warm_mirek - self.cool_mirek
+    return int(self.warm_mirek - ((kv - self.min_ct_k) * mirek_range) / ct_range)
   end
 
   def set_dim(percent)
@@ -47,9 +81,7 @@ class DaliSliders
   end
 
   def set_ct_k(k)
-    var kv = int(k)
-    if kv < 3000 kv = 3000 end
-    if kv > 4000 kv = 4000 end
+    var kv = self.clamp_ct_k(k)
     self.ct_k = kv
     var m = self.k_to_mirek(kv)
     tasmota.cmd("Backlog DaliSend8 0xFF,0xE7," + str(m) + "; DaliSend8 0xFF,0xE2")
@@ -85,9 +117,9 @@ class DaliSliders
   def scheduled_ct_at(minute)
     var daylight = minute >= self.sunrise_minute && minute < self.sunset_minute
     var evening = minute >= 480 && minute < 1320
-    if daylight return 4000 end
-    if evening return 3500 end
-    return 3000
+    if daylight return self.day_ct_k end
+    if evening return self.twilight_ct_k end
+    return self.night_ct_k
   end
 
   def transition_ct(minute, center)
@@ -144,6 +176,8 @@ class DaliSliders
 
   def web_add_main_button()
     var m = self.k_to_mirek(self.ct_k)
+    var ct_range = self.max_ct_k - self.min_ct_k
+    var mirek_range = self.warm_mirek - self.cool_mirek
     var html =
       "<div style='margin-top:8px'>" +
       "<div style='display:flex;justify-content:space-between;font-size:12px'>" +
@@ -156,7 +190,7 @@ class DaliSliders
       "<div style='display:flex;justify-content:space-between;font-size:12px'>" +
       "<span>CT: <b id='ctk'>" + str(self.ct_k) + "</b> K</span>" +
       "<span>Mirek: <b id='ctm'>" + str(m) + "</b></span></div>" +
-      "<input type='range' min='3000' max='4000' value='" + str(self.ct_k) + "' " +
+      "<input type='range' min='" + str(self.min_ct_k) + "' max='" + str(self.max_ct_k) + "' value='" + str(self.ct_k) + "' " +
       "style='width:100%;background:linear-gradient(to right,#ffb347,#cfe2ff)' " +
       "oninput=\"uCT(this.value)\" onchange=\"sCT(this.value)\">" +
       "</div>" +
@@ -167,7 +201,8 @@ class DaliSliders
       "var n=Date.now();if(n-dT>100){dT=n;sDim(v);}}" +
       "function sCT(v){fetch('/ctset?k='+v);}" +
       "function uCT(v){document.getElementById('ctk').innerText=v;" +
-      "document.getElementById('ctm').innerText=Math.round(370-((v-3000)/1000)*224);" +
+      "document.getElementById('ctm').innerText=Math.round(" + str(self.warm_mirek) +
+      "-((v-" + str(self.min_ct_k) + ")/" + str(ct_range) + ")*" + str(mirek_range) + ");" +
       "var n=Date.now();if(n-cT>400){cT=n;sCT(v);}}" +
       "</script>"
     webserver.content_send(html)

@@ -18,6 +18,10 @@ No external automation server (e.g., Home Assistant) is required.
     mirek = int(370 - ((k - 3000) * 224) / 1000)
     ```
   - Clamping: Always clamp `k` to `[3000, 4000]` (and resulting Mirek to `[146, 370]`).
+- **Scheduled CT states:** The automation uses three semantic states: `NIGHT_CT_K`,
+    `TWILIGHT_CT_K`, and `DAY_CT_K`. Their numeric values are configured once at
+    the top of `autoexec.be` and must remain within the physical CT range. The
+    hardware limits and the schedule preset values are independent concepts.
 - **Brightness Range:** `0` to `100` (integer percentage).
 - **Internal Temp Sensor:** Hardware voltage divider is inverted (NTC to GND) relative to Tasmota's default `ADC Temp` assumption. Calibrated via `AdcGpio1 10000,10000,-4000` (negative Beta flips the sign).
 
@@ -58,10 +62,15 @@ No external automation server (e.g., Home Assistant) is required.
 - File **must** be placed in the root filesystem as `/autoexec.be` (lowercase, no `.txt` extension).
 - In-memory state:
   - `self.dim`: integer `0..100` (default `50`, replaced at startup by the actual level read from lamp short address 1 when available)
-  - `self.ct_k`: integer `3000..4000` (default `3500`, midpoint)
+  - `self.ct_k`: integer within the physical CT range (initially the twilight state)
+  - `self.min_ct_k` / `self.max_ct_k`: physical lamp limits
+  - `self.warm_mirek` / `self.cool_mirek`: Mirek values corresponding to the physical limits
+  - `self.night_ct_k` / `self.twilight_ct_k` / `self.day_ct_k`: validated copies of the three configured schedule presets
 
 ### Methods & Responsibilities
-- `init()` — initializes default `dim` and `ct_k`.
+- `init()` — initializes the physical CT limits, validates the three state presets, and initializes `dim` and `ct_k`.
+- `configured_ct_k(name, k)` — validates a scheduled state once during startup and clamps it to the physical range with a warning if necessary.
+- `clamp_ct_k(k)` — constrains arbitrary CT input and scheduled state values to the physical lamp limits.
 - `k_to_mirek(k)` — clamps Kelvin to `3000..4000` and linearly maps to Mirek `370..146`.
 - `set_dim(percent)` — clamps `percent` to `0..100`, stores `self.dim`, sends:
   ```text
@@ -81,7 +90,7 @@ No external automation server (e.g., Home Assistant) is required.
   ```
 - `refresh_sun_times(day)` — reads the current local sunrise and sunset from `Status 7`
   once per day. It depends on configured Tasmota `Latitude` and `Longitude`.
-- `scheduled_ct_at(minute)` — returns the unsmoothed CT target for the current sun/clock state.
+- `scheduled_ct_at(minute)` — returns the configured night, twilight, or day CT for the current sun/clock state.
 - `transition_ct(minute, center)` — linearly interpolates a changed boundary across 30 minutes centered on `center`.
 - `automatic_ct(minute)` — combines sunrise, sunset, 08:00, and 22:00 transitions, selecting the lower CT when transition windows overlap.
 - `every_second()` — retries the startup brightness query up to five times, then
@@ -89,10 +98,10 @@ No external automation server (e.g., Home Assistant) is required.
   an unchanged CT command.
 - `web_add_main_button()` — injects HTML/CSS/JS into Tasmota's main page:
   1. **Brightness slider (top):** dark-to-white gradient, `0`–`100`, live `%` readout.
-  2. **CT slider (bottom):** warm-to-cool gradient (`#ffb347` → `#cfe2ff`), runs **left-to-right `3000 K` → `4000 K`**, live Kelvin **and** Mirek readouts.
+  2. **CT slider (bottom):** warm-to-cool gradient (`#ffb347` → `#cfe2ff`), runs left-to-right across the physical CT range, with live Kelvin **and** Mirek readouts.
 - `web_add_handler()` — registers HTTP endpoints:
   - `GET /dimset?p=<0..100>` → `handle_dimset()` → returns updated `dim` string (or `"err"`).
-  - `GET /ctset?k=<3000..4000>` → `handle_ctset()` → returns updated `ct_k` string (or `"err"`).
+  - `GET /ctset?k=<physical CT range>` → `handle_ctset()` → returns updated `ct_k` string (or `"err"`).
 - Both HTTP handlers guard execution with `if !webserver.check_privileged_access() return nil end`.
 
 ---
@@ -135,16 +144,16 @@ No external automation server (e.g., Home Assistant) is required.
 
 ## 6. Automatic Scheduling & Known Limitations
 - **Brightness recovery after restart:** `dim` starts at `50` only as a fallback. The script queries lamp short address 1 up to five times and synchronizes the displayed brightness when a valid DALI response is available.
-- **No CT persistence across reboots:** `ct_k` (`3500`) resets before the automatic scheduler sends the current scheduled value.
+- **No CT persistence across reboots:** `ct_k` initializes to the configured twilight state before the automatic scheduler sends the current scheduled value.
 - **Automatic CT scheduling target:** Use local sunrise/sunset and clock time to select the target CT:
-  - While the sun is above the horizon: **4000 K**.
-  - After sunset, between 08:00 and 22:00 local time: **3500 K**.
-  - Otherwise: **3000 K**.
+  - While the sun is above the horizon: **day CT**.
+  - After sunset, between 08:00 and 22:00 local time: **twilight CT**.
+  - Otherwise: **night CT**.
 - **Transition behavior:** Each target change is linearly interpolated across a 30-minute window centered on the boundary:
   - Start 15 minutes before the boundary.
   - Reach the new target 15 minutes after the boundary.
   - Update no more frequently than once per minute, because the DALI light controllers provide their own approximately 1-second fade and smaller CT changes are not perceptible.
-- **Overlapping transition precedence:** When transitions overlap, the lower CT target takes precedence. For example, with sunset at 21:50, the 4000 K → 3500 K transition begins at 21:35, but the transition toward 3000 K begins at 21:45 and takes over. If sunset is after 22:00, the transition goes directly from 4000 K to 3000 K.
+- **Overlapping transition precedence:** When transitions overlap, the lower CT target takes precedence. For example, with sunset at 21:50, the day → twilight transition begins at 21:35, but the transition toward night CT begins at 21:45 and takes over. If sunset is after 22:00, the transition goes directly from day CT to night CT.
 - **Manual control interaction:** The scheduler is authoritative and may move the web CT slider value while automatic control runs. Manual override/suspension behavior is intentionally deferred.
 - **Startup behavior:** Trust Tasmota's reported local time. Once NTP synchronization completes, the scheduler can quickly correct the CT to the value appropriate for the current time.
 - **No external polling/sync:** The UI does not poll the device for changes triggered by other clients or rules.
@@ -165,5 +174,5 @@ No external automation server (e.g., Home Assistant) is required.
 5. Verify automatic CT behavior with the console-reported sunrise/sunset:
    - A transition is centered on each applicable boundary and lasts 30 minutes.
    - CT changes are sent at most once per minute, and unchanged values do not trigger DALI commands.
-   - For a 21:50 sunset, the sunset ramp begins at 21:35, the lower 22:00 ramp takes precedence from 21:45, and CT reaches 3000 K at 22:15.
-   - When sunset is after 22:00, CT transitions directly from 4000 K to 3000 K around sunset.
+   - For a 21:50 sunset, the day-to-twilight ramp begins at 21:35, the lower twilight-to-night ramp takes precedence from 21:45, and CT reaches night CT at 22:15.
+   - When sunset is after 22:00, CT transitions directly from day CT to night CT around sunset.
